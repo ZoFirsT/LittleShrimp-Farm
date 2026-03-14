@@ -1,0 +1,106 @@
+# ══════════════════════════════════════════════════════════════
+# OpenClaw Farm — Dashboard Dockerfile
+# Nginx serves static dashboard + simple Node.js health endpoint
+# ══════════════════════════════════════════════════════════════
+
+FROM node:20.12.0-slim AS api-builder
+WORKDIR /api
+RUN npm install express redis @google-cloud/pubsub --save --silent
+
+# Final: nginx + node health API
+FROM nginx:1.25-alpine AS runtime
+WORKDIR /app
+
+RUN apk add --no-cache nodejs npm curl
+
+# Copy dashboard HTML
+COPY dashboard/index.html /usr/share/nginx/html/index.html
+
+# Nginx config — serve HTML on 80, proxy /api to Node on 3001
+RUN cat > /etc/nginx/conf.d/default.conf << 'EOF'
+server {
+    listen 3000;
+    root /usr/share/nginx/html;
+    index index.html;
+
+    location / {
+        try_files $uri $uri/ /index.html;
+        add_header Cache-Control "no-cache";
+    }
+
+    location /health {
+        return 200 '{"status":"ok","service":"openclaw-dashboard"}';
+        add_header Content-Type application/json;
+    }
+
+    location /api/ {
+        proxy_pass http://localhost:3001;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection 'upgrade';
+        proxy_set_header Host $host;
+        proxy_cache_bypass $http_upgrade;
+    }
+}
+EOF
+
+# Simple Node.js API server for real Redis/PubSub data
+COPY --from=api-builder /api/node_modules /api/node_modules
+RUN cat > /api/server.js << 'NODEEOF'
+const express = require('express');
+const { createClient } = require('redis');
+const app = express();
+app.use(express.json());
+
+const redis = createClient({ url: process.env.REDIS_URL || 'redis://redis-svc:6379' });
+redis.connect().catch(console.error);
+
+// Agent statuses
+app.get('/api/agents', async (req, res) => {
+  try {
+    const agents = ['ORC','ARC','DBA','BKD','FRD','SEC','QAT','OPS','AIM','CRV','DOC','PRF','UXA'];
+    const statuses = await Promise.all(agents.map(async code => {
+      const status = await redis.get(`agent:${code}:status`).catch(() => 'unknown');
+      return { code, status: status || 'offline' };
+    }));
+    res.json(statuses);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Submit task
+app.post('/api/tasks', async (req, res) => {
+  const { description } = req.body;
+  if (!description) return res.status(400).json({ error: 'description required' });
+  const taskId = `task_${Date.now().toString(36)}`;
+  await redis.setEx(`ctx:${taskId}`, 86400, JSON.stringify({
+    task_id: taskId, description, status: 'queued',
+    created_at: new Date().toISOString()
+  })).catch(() => {});
+  res.json({ task_id: taskId, status: 'queued' });
+});
+
+// Task status
+app.get('/api/tasks', async (req, res) => {
+  try {
+    const keys = await redis.keys('ctx:task_*');
+    const tasks = await Promise.all(keys.slice(0, 20).map(k => redis.get(k)));
+    res.json(tasks.map(t => { try { return JSON.parse(t); } catch { return {}; } }).filter(Boolean));
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Exec audit log
+app.get('/api/audit', async (req, res) => {
+  try {
+    const logs = await redis.lRange('audit:exec', 0, 99);
+    res.json(logs.map(l => { try { return JSON.parse(l); } catch { return l; } }));
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.listen(3001, () => console.log('API server on :3001'));
+NODEEOF
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD curl -f http://localhost:3000/health || exit 1
+
+# Start both nginx and node API
+CMD sh -c "node /api/server.js & nginx -g 'daemon off;'"

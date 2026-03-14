@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OpenClaw Farm — Cluster Dashboard</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500&family=Syne:wght@400;600;700;800&display=swap');
+
+  :root {
+    --bg:       #0a0c10;
+    --bg2:      #111318;
+    --bg3:      #1a1d26;
+    --border:   rgba(255,255,255,0.07);
+    --border2:  rgba(255,255,255,0.14);
+    --text:     #e2e4ed;
+    --muted:    #6b7280;
+    --accent:   #7c6aff;
+    --teal:     #2dd4bf;
+    --amber:    #f59e0b;
+    --red:      #f87171;
+    --green:    #34d399;
+    --blue:     #60a5fa;
+    --pink:     #f472b6;
+    --coral:    #fb923c;
+    --font-head: 'Syne', sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  /* Grid noise overlay */
+  body::before {
+    content: '';
+    position: fixed; inset: 0;
+    background-image:
+      linear-gradient(rgba(124,106,255,0.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(124,106,255,0.03) 1px, transparent 1px);
+    background-size: 40px 40px;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .layout {
+    display: grid;
+    grid-template-columns: 220px 1fr;
+    grid-template-rows: 56px 1fr;
+    min-height: 100vh;
+    position: relative;
+    z-index: 1;
+  }
+
+  /* ── Header ── */
+  header {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 0 24px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(10,12,16,0.95);
+    backdrop-filter: blur(8px);
+    position: sticky; top: 0; z-index: 50;
+  }
+
+  .logo {
+    font-family: var(--font-head);
+    font-weight: 800;
+    font-size: 18px;
+    color: var(--accent);
+    letter-spacing: -0.5px;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .logo-claw {
+    width: 28px; height: 28px;
+    background: var(--accent);
+    border-radius: 6px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 16px;
+  }
+
+  .header-status {
+    margin-left: auto;
+    display: flex; align-items: center; gap: 20px;
+    font-size: 12px; color: var(--muted);
+  }
+  .pulse-dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--green);
+    box-shadow: 0 0 0 0 rgba(52,211,153,0.4);
+    animation: pulse 2s infinite;
+    display: inline-block; margin-right: 6px;
+  }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(52,211,153,0.4); }
+    70% { box-shadow: 0 0 0 8px rgba(52,211,153,0); }
+    100% { box-shadow: 0 0 0 0 rgba(52,211,153,0); }
+  }
+
+  /* ── Sidebar ── */
+  nav {
+    padding: 16px 0;
+    border-right: 1px solid var(--border);
+    background: var(--bg);
+  }
+
+  .nav-section {
+    padding: 6px 16px 4px;
+    font-size: 10px;
+    color: var(--muted);
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+
+  .nav-item {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 20px;
+    cursor: pointer;
+    border-left: 2px solid transparent;
+    transition: all 0.15s;
+    color: var(--muted);
+  }
+  .nav-item:hover { color: var(--text); background: var(--bg3); }
+  .nav-item.active {
+    color: var(--accent);
+    border-left-color: var(--accent);
+    background: rgba(124,106,255,0.08);
+  }
+
+  /* ── Main ── */
+  main { padding: 24px; overflow-y: auto; }
+
+  .page-title {
+    font-family: var(--font-head);
+    font-size: 22px;
+    font-weight: 700;
+    margin-bottom: 4px;
+  }
+  .page-sub { color: var(--muted); font-size: 12px; margin-bottom: 24px; }
+
+  /* ── Stat row ── */
+  .stats-row {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 12px;
+    margin-bottom: 20px;
+  }
+
+  .stat-card {
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px;
+  }
+  .stat-label { font-size: 11px; color: var(--muted); margin-bottom: 6px; }
+  .stat-val {
+    font-family: var(--font-head);
+    font-size: 28px;
+    font-weight: 700;
+    line-height: 1;
+  }
+  .stat-sub { font-size: 11px; color: var(--muted); margin-top: 4px; }
+  .up { color: var(--green); }
+  .warn { color: var(--amber); }
+  .err { color: var(--red); }
+
+  /* ── 2-col grid ── */
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 16px; }
+
+  /* ── Card ── */
+  .card {
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px;
+  }
+  .card-title {
+    font-family: var(--font-head);
+    font-size: 13px;
+    font-weight: 600;
+    margin-bottom: 14px;
+    color: var(--text);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+
+  /* ── Agent grid ── */
+  .agent-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+
+  .agent-card {
+    background: var(--bg3);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px 12px;
+    cursor: pointer;
+    transition: border-color 0.15s;
+  }
+  .agent-card:hover { border-color: var(--border2); }
+  .agent-card.busy { border-color: rgba(124,106,255,0.4); }
+
+  .agent-name {
+    font-family: var(--font-head);
+    font-size: 12px;
+    font-weight: 600;
+    margin-bottom: 4px;
+  }
+  .agent-stack { font-size: 10px; color: var(--muted); margin-bottom: 8px; }
+  .agent-status {
+    font-size: 10px;
+    padding: 2px 8px;
+    border-radius: 4px;
+    display: inline-block;
+  }
+  .status-idle    { background: rgba(107,114,128,0.2); color: var(--muted); }
+  .status-busy    { background: rgba(124,106,255,0.2); color: var(--accent); }
+  .status-done    { background: rgba(52,211,153,0.15); color: var(--green); }
+  .status-error   { background: rgba(248,113,113,0.2); color: var(--red); }
+
+  .agent-task { font-size: 10px; color: var(--muted); margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* ── Task log ── */
+  .task-row {
+    display: grid;
+    grid-template-columns: 120px 1fr 90px 80px 60px;
+    gap: 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--border);
+    align-items: center;
+    font-size: 12px;
+  }
+  .task-row:last-child { border-bottom: none; }
+  .task-id { color: var(--accent); font-family: var(--font-mono); }
+  .badge {
+    font-size: 10px; padding: 2px 8px; border-radius: 4px;
+    display: inline-block; text-align: center;
+  }
+  .badge-running  { background: rgba(124,106,255,0.2); color: var(--accent); }
+  .badge-done     { background: rgba(52,211,153,0.15); color: var(--green); }
+  .badge-waiting  { background: rgba(245,158,11,0.15); color: var(--amber); }
+  .badge-failed   { background: rgba(248,113,113,0.2); color: var(--red); }
+
+  /* ── Activity feed ── */
+  .feed-item {
+    display: flex; gap: 10px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+  }
+  .feed-item:last-child { border-bottom: none; }
+  .feed-time { color: var(--muted); min-width: 50px; }
+  .feed-agent { color: var(--accent); min-width: 110px; }
+  .feed-msg { color: var(--text); }
+
+  /* ── Sparkline mini chart ── */
+  .sparkline { width: 100%; height: 40px; }
+
+  /* ── Progress bar ── */
+  .progress-bar {
+    height: 4px;
+    background: var(--bg3);
+    border-radius: 2px;
+    overflow: hidden;
+    margin-top: 6px;
+  }
+  .progress-fill {
+    height: 100%;
+    border-radius: 2px;
+    transition: width 0.5s ease;
+  }
+
+  /* ── Input task ── */
+  .task-input-wrap {
+    display: flex; gap: 8px; margin-bottom: 20px;
+  }
+  .task-input {
+    flex: 1;
+    background: var(--bg2);
+    border: 1px solid var(--border2);
+    border-radius: 8px;
+    padding: 10px 16px;
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    outline: none;
+  }
+  .task-input:focus { border-color: var(--accent); }
+  .task-input::placeholder { color: var(--muted); }
+  .btn-primary {
+    background: var(--accent);
+    color: #fff;
+    border: none;
+    border-radius: 8px;
+    padding: 10px 20px;
+    font-family: var(--font-head);
+    font-weight: 600;
+    font-size: 13px;
+    cursor: pointer;
+    transition: opacity 0.15s;
+  }
+  .btn-primary:hover { opacity: 0.85; }
+
+  /* ── Coloured side strip ── */
+  .accent-strip {
+    width: 3px; border-radius: 2px; align-self: stretch;
+    flex-shrink: 0;
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+
+  <!-- Header -->
+  <header>
+    <div class="logo">
+      <div class="logo-claw">🦞</div>
+      OpenClaw Farm
+    </div>
+    <span style="color:var(--muted); font-size:11px">openclaw-cluster · us-central1</span>
+    <div class="header-status">
+      <span><span class="pulse-dot"></span>Cluster healthy</span>
+      <span id="clock" style="color:var(--muted)"></span>
+      <span style="background:rgba(124,106,255,0.15);color:var(--accent);padding:3px 10px;border-radius:4px;font-size:11px">GKE Autopilot</span>
+    </div>
+  </header>
+
+  <!-- Sidebar -->
+  <nav>
+    <div class="nav-section">Overview</div>
+    <div class="nav-item active">📡 Dashboard</div>
+    <div class="nav-item">🤖 Agents</div>
+    <div class="nav-item">📋 Tasks</div>
+    <div class="nav-section" style="margin-top:12px">Dev Pipeline</div>
+    <div class="nav-item">🔀 Pub/Sub</div>
+    <div class="nav-item">🗄 Context Store</div>
+    <div class="nav-item">🔧 Tool Registry</div>
+    <div class="nav-section" style="margin-top:12px">Infra</div>
+    <div class="nav-item">☸️ Kubernetes</div>
+    <div class="nav-item">📦 Artifacts</div>
+    <div class="nav-item">🔍 Logs</div>
+    <div class="nav-item">🔐 Security</div>
+  </nav>
+
+  <!-- Main -->
+  <main>
+    <div class="page-title">Cluster Dashboard</div>
+    <div class="page-sub">Real-time status · OpenClaw Farm Agent Network</div>
+
+    <!-- Submit Task -->
+    <div class="task-input-wrap">
+      <input class="task-input" id="taskInput" placeholder="📝 Submit new task to cluster... เช่น 'Build user authentication with JWT'" />
+      <button class="btn-primary" onclick="submitTask()">⚡ Dispatch</button>
+    </div>
+
+    <!-- Stats row -->
+    <div class="stats-row">
+      <div class="stat-card">
+        <div class="stat-label">Active agents</div>
+        <div class="stat-val up" id="activeAgents">8</div>
+        <div class="stat-sub">of 12 total</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Tasks running</div>
+        <div class="stat-val" style="color:var(--accent)" id="runningTasks">3</div>
+        <div class="stat-sub">2 queued</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Completed today</div>
+        <div class="stat-val up">47</div>
+        <div class="stat-sub">+12 vs yesterday</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Avg task time</div>
+        <div class="stat-val warn">4.2m</div>
+        <div class="stat-sub">target: &lt;5m</div>
+      </div>
+    </div>
+
+    <!-- Agent Grid -->
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-title">Agent Status <span style="color:var(--muted);font-size:11px;font-weight:400">click to inspect</span></div>
+      <div class="agent-grid" id="agentGrid">
+        <!-- Populated by JS -->
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <!-- Task log -->
+      <div class="card">
+        <div class="card-title">Active Tasks</div>
+        <div style="display:grid;grid-template-columns:120px 1fr 90px 80px 60px;gap:12px;padding:6px 0;font-size:10px;color:var(--muted);border-bottom:1px solid var(--border)">
+          <span>Task ID</span><span>Description</span><span>Status</span><span>Progress</span><span>Time</span>
+        </div>
+        <div id="taskLog"></div>
+      </div>
+
+      <!-- Activity feed -->
+      <div class="card">
+        <div class="card-title">Live Event Feed <span id="feedCount" style="background:rgba(124,106,255,0.15);color:var(--accent);padding:2px 8px;border-radius:4px;font-size:10px;font-weight:400">0 events</span></div>
+        <div id="activityFeed" style="max-height:320px;overflow-y:auto"></div>
+      </div>
+    </div>
+
+    <!-- Pub/Sub messages -->
+    <div class="card">
+      <div class="card-title">Message Bus — Recent Events</div>
+      <div id="msgBus" style="font-family:var(--font-mono);font-size:11px;line-height:1.8;color:var(--muted);max-height:140px;overflow-y:auto"></div>
+    </div>
+
+  </main>
+</div>
+
+<script>
+// ── Simulation data ────────────────────────
+const agents = [
+  { name:"Master Orchestrator", stack:"TypeScript", status:"busy",  task:"Planning task_a1b2...", color:"#7c6aff" },
+  { name:"Backend Agent",        stack:"Python",     status:"busy",  task:"Writing auth API...",  color:"#2dd4bf" },
+  { name:"Frontend Agent",       stack:"Python",     status:"busy",  task:"Building login UI...", color:"#60a5fa" },
+  { name:"Architect Agent",      stack:"Python",     status:"done",  task:"Design complete ✓",    color:"#fb923c" },
+  { name:"Database Agent",       stack:"TypeScript", status:"done",  task:"Schema ready ✓",       color:"#f59e0b" },
+  { name:"Security Agent",       stack:"Go",         status:"idle",  task:"Awaiting PR...",       color:"#f87171" },
+  { name:"QA Agent",             stack:"TypeScript", status:"idle",  task:"Awaiting build...",    color:"#f472b6" },
+  { name:"DevOps Agent",         stack:"Go",         status:"idle",  task:"—",                    color:"#34d399" },
+  { name:"AI/ML Agent",          stack:"Python",     status:"idle",  task:"—",                    color:"#7c6aff" },
+  { name:"Code Review Agent",    stack:"Python",     status:"idle",  task:"—",                    color:"#2dd4bf" },
+  { name:"Docs Agent",           stack:"TypeScript", status:"idle",  task:"—",                    color:"#60a5fa" },
+  { name:"UX Agent",             stack:"Python",     status:"idle",  task:"—",                    color:"#fb923c" },
+];
+
+const tasks = [
+  { id:"task_a1b2c3", desc:"Build JWT auth feature", status:"running", progress:62, time:"2m 14s" },
+  { id:"task_d4e5f6", desc:"Add rate limiting middleware", status:"running", progress:35, time:"1m 02s" },
+  { id:"task_g7h8i9", desc:"Write unit tests for user service", status:"running", progress:88, time:"4m 31s" },
+  { id:"task_j0k1l2", desc:"Generate API documentation", status:"waiting", progress:0, time:"—" },
+  { id:"task_m3n4o5", desc:"Security audit: payment module", status:"waiting", progress:0, time:"—" },
+];
+
+const feedEvents = [
+  { time:"now",   agent:"orchestrator",    msg:"task_a1b2c3 assigned to backend-agent" },
+  { time:"12s",   agent:"architect-agent", msg:"System design complete → artifact saved" },
+  { time:"18s",   agent:"database-agent",  msg:"Schema migrated · 3 tables created" },
+  { time:"34s",   agent:"backend-agent",   msg:"Generated auth router (342 lines)" },
+  { time:"41s",   agent:"frontend-agent",  msg:"Login component scaffolded" },
+  { time:"55s",   agent:"orchestrator",    msg:"task_d4e5f6 dispatched" },
+  { time:"1m 2s", agent:"backend-agent",   msg:"Middleware stack complete" },
+];
+
+const busMessages = [
+  '{"type":"task.assigned","from":"orchestrator","to":"backend-agent","task_id":"task_a1b2"}',
+  '{"type":"artifact.ready","from":"architect-agent","to":"broadcast","task_id":"task_a1b2"}',
+  '{"type":"task.completed","from":"database-agent","to":"orchestrator","task_id":"task_a1b2"}',
+  '{"type":"task.assigned","from":"orchestrator","to":"frontend-agent","task_id":"task_a1b2"}',
+  '{"type":"review.request","from":"backend-agent","to":"security-agent","task_id":"task_a1b2"}',
+];
+
+// ── Render agents ─────────────────────────
+function renderAgents() {
+  const grid = document.getElementById('agentGrid');
+  grid.innerHTML = agents.map(a => `
+    <div class="agent-card ${a.status === 'busy' ? 'busy' : ''}" onclick="alert('Agent: ${a.name}\\nStack: ${a.stack}\\nStatus: ${a.status}\\nCurrent task: ${a.task}')">
+      <div class="agent-name" style="color:${a.color}">${a.name}</div>
+      <div class="agent-stack">${a.stack}</div>
+      <span class="agent-status status-${a.status}">${a.status}</span>
+      <div class="agent-task">${a.task}</div>
+    </div>
+  `).join('');
+}
+
+// ── Render tasks ──────────────────────────
+function renderTasks() {
+  const log = document.getElementById('taskLog');
+  log.innerHTML = tasks.map(t => `
+    <div class="task-row">
+      <span class="task-id">${t.id.slice(0,10)}</span>
+      <span style="color:var(--text)">${t.desc}</span>
+      <span><span class="badge badge-${t.status}">${t.status}</span></span>
+      <div>
+        <div style="font-size:10px;color:var(--muted);text-align:right">${t.progress}%</div>
+        <div class="progress-bar"><div class="progress-fill" style="width:${t.progress}%;background:${t.status==='running'?'var(--accent)':'var(--muted)'}"></div></div>
+      </div>
+      <span style="color:var(--muted)">${t.time}</span>
+    </div>
+  `).join('');
+}
+
+// ── Render feed ───────────────────────────
+function renderFeed() {
+  const feed = document.getElementById('activityFeed');
+  feed.innerHTML = feedEvents.map(e => `
+    <div class="feed-item">
+      <span class="feed-time">${e.time}</span>
+      <span class="feed-agent">${e.agent}</span>
+      <span class="feed-msg">${e.msg}</span>
+    </div>
+  `).join('');
+  document.getElementById('feedCount').textContent = `${feedEvents.length} events`;
+}
+
+// ── Render message bus ────────────────────
+function renderBus() {
+  const bus = document.getElementById('msgBus');
+  bus.innerHTML = busMessages.map((m,i) => {
+    const parsed = JSON.parse(m);
+    const colors = {assigned:'#7c6aff', ready:'#2dd4bf', completed:'#34d399', request:'#f59e0b'};
+    const key = Object.keys(colors).find(k => parsed.type.includes(k)) || 'assigned';
+    return `<div style="padding:2px 0;border-bottom:1px solid rgba(255,255,255,0.04)">
+      <span style="color:${colors[key]}">[${parsed.type}]</span>
+      <span style="color:var(--blue)"> ${parsed.from} → ${parsed.to}</span>
+      <span style="color:var(--muted)"> | ${parsed.task_id}</span>
+    </div>`;
+  }).join('');
+}
+
+// ── Clock ─────────────────────────────────
+function updateClock() {
+  document.getElementById('clock').textContent = new Date().toLocaleTimeString('th-TH');
+}
+
+// ── Submit task simulation ────────────────
+let taskCounter = 6;
+function submitTask() {
+  const input = document.getElementById('taskInput');
+  const desc = input.value.trim();
+  if (!desc) return;
+
+  const newId = `task_x${taskCounter++}`;
+  tasks.unshift({ id: newId, desc, status: "running", progress: 5, time: "0m 01s" });
+  feedEvents.unshift({ time: "now", agent: "orchestrator", msg: `${newId} dispatched → planning...` });
+  busMessages.unshift(`{"type":"task.assigned","from":"orchestrator","to":"architect-agent","task_id":"${newId.slice(0,10)}"}`);
+
+  // Mark architect as busy
+  agents[3].status = 'busy';
+  agents[3].task = `Planning ${newId.slice(0,10)}...`;
+
+  renderAll();
+  input.value = '';
+
+  // Simulate progression
+  setTimeout(() => {
+    tasks[0].progress = 30;
+    feedEvents.unshift({ time: "5s", agent: "architect-agent", msg: `Architecture plan ready for ${newId.slice(0,10)}` });
+    agents[3].status = 'done';
+    renderAll();
+  }, 3000);
+}
+
+function renderAll() {
+  renderAgents(); renderTasks(); renderFeed(); renderBus();
+}
+
+// ── Simulate live updates ─────────────────
+setInterval(() => {
+  // Update running task progress
+  tasks.forEach(t => {
+    if (t.status === 'running' && t.progress < 100) {
+      t.progress = Math.min(100, t.progress + Math.floor(Math.random() * 3));
+      if (t.progress >= 100) {
+        t.status = 'done';
+        t.time = `${Math.floor(Math.random()*6+1)}m ${Math.floor(Math.random()*59)+1}s`;
+      }
+    }
+  });
+  renderTasks();
+}, 2000);
+
+// ── Init ──────────────────────────────────
+renderAll();
+setInterval(updateClock, 1000);
+updateClock();
+</script>
+</body>
+</html>

@@ -1,0 +1,962 @@
+# ══════════════════════════════════════════════════════════════
+# OpenClaw Farm — Complete Kubernetes Manifests
+# Access: http://<STATIC_IP>:30080
+# Namespace: openclaw
+# ══════════════════════════════════════════════════════════════
+
+# ── Namespace ──────────────────────────────────────────────
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openclaw
+  labels:
+    app.kubernetes.io/part-of: openclaw
+---
+# ── ServiceAccount (Workload Identity → cluster-admin) ──────
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: openclaw-sa
+  namespace: openclaw
+  annotations:
+    # แก้ PROJECT_ID ด้วย script จะ replace อัตโนมัติ
+    iam.gke.io/gcp-service-account: openclaw-agent@PROJECT_ID.iam.gserviceaccount.com
+---
+# ── ClusterRoleBinding: cluster-admin for all agents ────────
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: openclaw-cluster-admin
+subjects:
+- kind: ServiceAccount
+  name: openclaw-sa
+  namespace: openclaw
+roleRef:
+  kind: ClusterRole
+  name: cluster-admin
+  apiGroup: rbac.authorization.k8s.io
+---
+# ── ConfigMap ───────────────────────────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openclaw-config
+  namespace: openclaw
+data:
+  GCP_PROJECT_ID: "PROJECT_ID"
+  REDIS_URL: "redis://redis-svc:6379"
+  ANTHROPIC_MODEL: "claude-opus-4-6"
+  LOG_LEVEL: "INFO"
+  PUBSUB_TOPIC_TASKS: "openclaw-tasks"
+  PUBSUB_TOPIC_ARTIFACTS: "openclaw-artifacts"
+  PUBSUB_TOPIC_REVIEWS: "openclaw-reviews"
+  PUBSUB_TOPIC_ALERTS: "openclaw-alerts"
+---
+# ══════════════════════════════════════════════════════════════
+# REDIS (in-cluster — saves $100/mo vs Memorystore)
+# ══════════════════════════════════════════════════════════════
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  namespace: openclaw
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis
+  template:
+    metadata:
+      labels:
+        app: redis
+    spec:
+      containers:
+      - name: redis
+        image: redis:7.2-alpine
+        command: ["redis-server", "--save", "60", "1", "--loglevel", "warning", "--maxmemory", "512mb", "--maxmemory-policy", "allkeys-lru"]
+        ports:
+        - containerPort: 6379
+        resources:
+          requests:
+            cpu: "50m"
+            memory: "128Mi"
+          limits:
+            cpu: "200m"
+            memory: "512Mi"
+        volumeMounts:
+        - name: redis-data
+          mountPath: /data
+      volumes:
+      - name: redis-data
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-svc
+  namespace: openclaw
+spec:
+  selector:
+    app: redis
+  ports:
+  - port: 6379
+    targetPort: 6379
+  type: ClusterIP
+---
+# ══════════════════════════════════════════════════════════════
+# MASTER ORCHESTRATOR (TypeScript)
+# ══════════════════════════════════════════════════════════════
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orchestrator
+  namespace: openclaw
+  labels:
+    app: orchestrator
+    agent-code: ORC
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: orchestrator
+  template:
+    metadata:
+      labels:
+        app: orchestrator
+        agent-code: ORC
+    spec:
+      serviceAccountName: openclaw-sa
+      automountServiceAccountToken: true
+      containers:
+      - name: agent
+        image: REGISTRY/orchestrator:latest
+        imagePullPolicy: Always
+        securityContext:
+          runAsUser: 0
+          allowPrivilegeEscalation: true
+        envFrom:
+        - configMapRef:
+            name: openclaw-config
+        env:
+        - name: AGENT_CODE
+          value: "ORC"
+        - name: ANTHROPIC_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: openclaw-secrets
+              key: anthropic-api-key
+        resources:
+          requests:
+            cpu: "100m"
+            memory: "256Mi"
+          limits:
+            cpu: "500m"
+            memory: "512Mi"
+        volumeMounts:
+        - name: workspace
+          mountPath: /tmp/openclaw-workspace
+      volumes:
+      - name: workspace
+        emptyDir: {}
+---
+# ══════════════════════════════════════════════════════════════
+# PYTHON AGENTS (backend, frontend, architect, aiml, docs, perf, ux, code-review)
+# ══════════════════════════════════════════════════════════════
+
+# Backend Agent
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend-agent
+  namespace: openclaw
+  labels:
+    app: backend-agent
+    agent-code: BKD
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: backend-agent
+  template:
+    metadata:
+      labels:
+        app: backend-agent
+        agent-code: BKD
+    spec:
+      serviceAccountName: openclaw-sa
+      automountServiceAccountToken: true
+      containers:
+      - name: agent
+        image: REGISTRY/python-agent:latest
+        imagePullPolicy: Always
+        securityContext:
+          runAsUser: 0
+          allowPrivilegeEscalation: true
+        envFrom:
+        - configMapRef:
+            name: openclaw-config
+        env:
+        - name: AGENT_MODULE
+          value: "backend_agent"
+        - name: AGENT_CODE
+          value: "BKD"
+        - name: ANTHROPIC_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: openclaw-secrets
+              key: anthropic-api-key
+        resources:
+          requests:
+            cpu: "50m"
+            memory: "128Mi"
+          limits:
+            cpu: "1000m"
+            memory: "1Gi"
+        volumeMounts:
+        - name: workspace
+          mountPath: /tmp/openclaw-workspace
+      volumes:
+      - name: workspace
+        emptyDir: {}
+---
+# Frontend Agent
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend-agent
+  namespace: openclaw
+  labels:
+    app: frontend-agent
+    agent-code: FRD
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: frontend-agent
+  template:
+    metadata:
+      labels:
+        app: frontend-agent
+        agent-code: FRD
+    spec:
+      serviceAccountName: openclaw-sa
+      automountServiceAccountToken: true
+      containers:
+      - name: agent
+        image: REGISTRY/python-agent:latest
+        imagePullPolicy: Always
+        securityContext:
+          runAsUser: 0
+          allowPrivilegeEscalation: true
+        envFrom:
+        - configMapRef:
+            name: openclaw-config
+        env:
+        - name: AGENT_MODULE
+          value: "frontend_agent"
+        - name: AGENT_CODE
+          value: "FRD"
+        - name: ANTHROPIC_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: openclaw-secrets
+              key: anthropic-api-key
+        resources:
+          requests:
+            cpu: "50m"
+            memory: "128Mi"
+          limits:
+            cpu: "800m"
+            memory: "768Mi"
+        volumeMounts:
+        - name: workspace
+          mountPath: /tmp/openclaw-workspace
+      volumes:
+      - name: workspace
+        emptyDir: {}
+---
+# Architect Agent
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: architect-agent
+  namespace: openclaw
+  labels:
+    app: architect-agent
+    agent-code: ARC
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: architect-agent
+  template:
+    metadata:
+      labels:
+        app: architect-agent
+        agent-code: ARC
+    spec:
+      serviceAccountName: openclaw-sa
+      automountServiceAccountToken: true
+      containers:
+      - name: agent
+        image: REGISTRY/python-agent:latest
+        imagePullPolicy: Always
+        securityContext:
+          runAsUser: 0
+          allowPrivilegeEscalation: true
+        envFrom:
+        - configMapRef:
+            name: openclaw-config
+        env:
+        - name: AGENT_MODULE
+          value: "architect_agent"
+        - name: AGENT_CODE
+          value: "ARC"
+        - name: ANTHROPIC_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: openclaw-secrets
+              key: anthropic-api-key
+        resources:
+          requests:
+            cpu: "50m"
+            memory: "128Mi"
+          limits:
+            cpu: "800m"
+            memory: "768Mi"
+        volumeMounts:
+        - name: workspace
+          mountPath: /tmp/openclaw-workspace
+      volumes:
+      - name: workspace
+        emptyDir: {}
+---
+# AI/ML Agent
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiml-agent
+  namespace: openclaw
+  labels:
+    app: aiml-agent
+    agent-code: AIM
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: aiml-agent
+  template:
+    metadata:
+      labels:
+        app: aiml-agent
+        agent-code: AIM
+    spec:
+      serviceAccountName: openclaw-sa
+      automountServiceAccountToken: true
+      containers:
+      - name: agent
+        image: REGISTRY/python-agent:latest
+        imagePullPolicy: Always
+        securityContext:
+          runAsUser: 0
+          allowPrivilegeEscalation: true
+        envFrom:
+        - configMapRef:
+            name: openclaw-config
+        env:
+        - name: AGENT_MODULE
+          value: "aiml_agent"
+        - name: AGENT_CODE
+          value: "AIM"
+        - name: ANTHROPIC_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: openclaw-secrets
+              key: anthropic-api-key
+        resources:
+          requests:
+            cpu: "50m"
+            memory: "256Mi"
+          limits:
+            cpu: "1000m"
+            memory: "2Gi"
+        volumeMounts:
+        - name: workspace
+          mountPath: /tmp/openclaw-workspace
+      volumes:
+      - name: workspace
+        emptyDir: {}
+---
+# Code Review Agent
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: code-review-agent
+  namespace: openclaw
+  labels:
+    app: code-review-agent
+    agent-code: CRV
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: code-review-agent
+  template:
+    metadata:
+      labels:
+        app: code-review-agent
+        agent-code: CRV
+    spec:
+      serviceAccountName: openclaw-sa
+      automountServiceAccountToken: true
+      containers:
+      - name: agent
+        image: REGISTRY/python-agent:latest
+        imagePullPolicy: Always
+        securityContext:
+          runAsUser: 0
+          allowPrivilegeEscalation: true
+        envFrom:
+        - configMapRef:
+            name: openclaw-config
+        env:
+        - name: AGENT_MODULE
+          value: "code_review_agent"
+        - name: AGENT_CODE
+          value: "CRV"
+        - name: ANTHROPIC_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: openclaw-secrets
+              key: anthropic-api-key
+        resources:
+          requests:
+            cpu: "50m"
+            memory: "128Mi"
+          limits:
+            cpu: "500m"
+            memory: "512Mi"
+        volumeMounts:
+        - name: workspace
+          mountPath: /tmp/openclaw-workspace
+      volumes:
+      - name: workspace
+        emptyDir: {}
+---
+# Docs Agent (TypeScript)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: docs-agent
+  namespace: openclaw
+  labels:
+    app: docs-agent
+    agent-code: DOC
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: docs-agent
+  template:
+    metadata:
+      labels:
+        app: docs-agent
+        agent-code: DOC
+    spec:
+      serviceAccountName: openclaw-sa
+      automountServiceAccountToken: true
+      containers:
+      - name: agent
+        image: REGISTRY/python-agent:latest
+        imagePullPolicy: Always
+        securityContext:
+          runAsUser: 0
+          allowPrivilegeEscalation: true
+        envFrom:
+        - configMapRef:
+            name: openclaw-config
+        env:
+        - name: AGENT_MODULE
+          value: "docs_agent"
+        - name: AGENT_CODE
+          value: "DOC"
+        - name: ANTHROPIC_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: openclaw-secrets
+              key: anthropic-api-key
+        resources:
+          requests:
+            cpu: "50m"
+            memory: "128Mi"
+          limits:
+            cpu: "300m"
+            memory: "384Mi"
+        volumeMounts:
+        - name: workspace
+          mountPath: /tmp/openclaw-workspace
+      volumes:
+      - name: workspace
+        emptyDir: {}
+---
+# Performance Agent
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: performance-agent
+  namespace: openclaw
+  labels:
+    app: performance-agent
+    agent-code: PRF
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: performance-agent
+  template:
+    metadata:
+      labels:
+        app: performance-agent
+        agent-code: PRF
+    spec:
+      serviceAccountName: openclaw-sa
+      automountServiceAccountToken: true
+      containers:
+      - name: agent
+        image: REGISTRY/python-agent:latest
+        imagePullPolicy: Always
+        securityContext:
+          runAsUser: 0
+          allowPrivilegeEscalation: true
+        envFrom:
+        - configMapRef:
+            name: openclaw-config
+        env:
+        - name: AGENT_MODULE
+          value: "performance_agent"
+        - name: AGENT_CODE
+          value: "PRF"
+        - name: ANTHROPIC_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: openclaw-secrets
+              key: anthropic-api-key
+        resources:
+          requests:
+            cpu: "50m"
+            memory: "128Mi"
+          limits:
+            cpu: "500m"
+            memory: "512Mi"
+        volumeMounts:
+        - name: workspace
+          mountPath: /tmp/openclaw-workspace
+      volumes:
+      - name: workspace
+        emptyDir: {}
+---
+# UX Agent
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ux-agent
+  namespace: openclaw
+  labels:
+    app: ux-agent
+    agent-code: UXA
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ux-agent
+  template:
+    metadata:
+      labels:
+        app: ux-agent
+        agent-code: UXA
+    spec:
+      serviceAccountName: openclaw-sa
+      automountServiceAccountToken: true
+      containers:
+      - name: agent
+        image: REGISTRY/python-agent:latest
+        imagePullPolicy: Always
+        securityContext:
+          runAsUser: 0
+          allowPrivilegeEscalation: true
+        envFrom:
+        - configMapRef:
+            name: openclaw-config
+        env:
+        - name: AGENT_MODULE
+          value: "ux_agent"
+        - name: AGENT_CODE
+          value: "UXA"
+        - name: ANTHROPIC_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: openclaw-secrets
+              key: anthropic-api-key
+        resources:
+          requests:
+            cpu: "50m"
+            memory: "128Mi"
+          limits:
+            cpu: "300m"
+            memory: "384Mi"
+        volumeMounts:
+        - name: workspace
+          mountPath: /tmp/openclaw-workspace
+      volumes:
+      - name: workspace
+        emptyDir: {}
+---
+# ══════════════════════════════════════════════════════════════
+# GO AGENTS (security, devops) — privileged + docker socket
+# ══════════════════════════════════════════════════════════════
+
+# Security Agent
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: security-agent
+  namespace: openclaw
+  labels:
+    app: security-agent
+    agent-code: SEC
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: security-agent
+  template:
+    metadata:
+      labels:
+        app: security-agent
+        agent-code: SEC
+    spec:
+      serviceAccountName: openclaw-sa
+      automountServiceAccountToken: true
+      initContainers:
+      - name: install-tools
+        image: REGISTRY/go-agent:latest
+        securityContext:
+          runAsUser: 0
+          privileged: true
+        command:
+        - sh
+        - -c
+        - |
+          pip3 install --quiet --break-system-packages semgrep pip-audit bandit safety 2>/dev/null || \
+          pip3 install --quiet semgrep pip-audit bandit safety && echo "sec tools ready"
+      containers:
+      - name: agent
+        image: REGISTRY/go-agent:latest
+        imagePullPolicy: Always
+        securityContext:
+          runAsUser: 0
+          privileged: true
+          allowPrivilegeEscalation: true
+          capabilities:
+            add: ["SYS_ADMIN", "NET_ADMIN"]
+        envFrom:
+        - configMapRef:
+            name: openclaw-config
+        env:
+        - name: AGENT_CODE
+          value: "SEC"
+        - name: ANTHROPIC_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: openclaw-secrets
+              key: anthropic-api-key
+        resources:
+          requests:
+            cpu: "100m"
+            memory: "256Mi"
+          limits:
+            cpu: "1000m"
+            memory: "1Gi"
+        volumeMounts:
+        - name: workspace
+          mountPath: /tmp/openclaw-workspace
+      volumes:
+      - name: workspace
+        emptyDir: {}
+---
+# DevOps Agent — full cluster control
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: devops-agent
+  namespace: openclaw
+  labels:
+    app: devops-agent
+    agent-code: OPS
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: devops-agent
+  template:
+    metadata:
+      labels:
+        app: devops-agent
+        agent-code: OPS
+    spec:
+      serviceAccountName: openclaw-sa
+      automountServiceAccountToken: true
+      containers:
+      - name: agent
+        image: REGISTRY/go-agent:latest
+        imagePullPolicy: Always
+        securityContext:
+          runAsUser: 0
+          privileged: true
+          allowPrivilegeEscalation: true
+          capabilities:
+            add: ["SYS_ADMIN", "NET_ADMIN", "SYS_PTRACE"]
+        envFrom:
+        - configMapRef:
+            name: openclaw-config
+        env:
+        - name: AGENT_CODE
+          value: "OPS"
+        - name: ANTHROPIC_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: openclaw-secrets
+              key: anthropic-api-key
+        resources:
+          requests:
+            cpu: "100m"
+            memory: "256Mi"
+          limits:
+            cpu: "1000m"
+            memory: "1Gi"
+        volumeMounts:
+        - name: docker-sock
+          mountPath: /var/run/docker.sock
+        - name: workspace
+          mountPath: /tmp/openclaw-workspace
+      volumes:
+      - name: docker-sock
+        hostPath:
+          path: /var/run/docker.sock
+          type: Socket
+      - name: workspace
+        emptyDir: {}
+---
+# QA Agent (TypeScript)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qa-agent
+  namespace: openclaw
+  labels:
+    app: qa-agent
+    agent-code: QAT
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: qa-agent
+  template:
+    metadata:
+      labels:
+        app: qa-agent
+        agent-code: QAT
+    spec:
+      serviceAccountName: openclaw-sa
+      automountServiceAccountToken: true
+      containers:
+      - name: agent
+        image: REGISTRY/orchestrator:latest
+        imagePullPolicy: Always
+        securityContext:
+          runAsUser: 0
+          allowPrivilegeEscalation: true
+        envFrom:
+        - configMapRef:
+            name: openclaw-config
+        env:
+        - name: AGENT_CODE
+          value: "QAT"
+        - name: ANTHROPIC_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: openclaw-secrets
+              key: anthropic-api-key
+        resources:
+          requests:
+            cpu: "50m"
+            memory: "128Mi"
+          limits:
+            cpu: "500m"
+            memory: "512Mi"
+        volumeMounts:
+        - name: workspace
+          mountPath: /tmp/openclaw-workspace
+      volumes:
+      - name: workspace
+        emptyDir: {}
+---
+# Database Agent (TypeScript)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: database-agent
+  namespace: openclaw
+  labels:
+    app: database-agent
+    agent-code: DBA
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: database-agent
+  template:
+    metadata:
+      labels:
+        app: database-agent
+        agent-code: DBA
+    spec:
+      serviceAccountName: openclaw-sa
+      automountServiceAccountToken: true
+      containers:
+      - name: agent
+        image: REGISTRY/orchestrator:latest
+        imagePullPolicy: Always
+        securityContext:
+          runAsUser: 0
+          allowPrivilegeEscalation: true
+        envFrom:
+        - configMapRef:
+            name: openclaw-config
+        env:
+        - name: AGENT_CODE
+          value: "DBA"
+        - name: ANTHROPIC_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: openclaw-secrets
+              key: anthropic-api-key
+        resources:
+          requests:
+            cpu: "50m"
+            memory: "128Mi"
+          limits:
+            cpu: "500m"
+            memory: "512Mi"
+        volumeMounts:
+        - name: workspace
+          mountPath: /tmp/openclaw-workspace
+      volumes:
+      - name: workspace
+        emptyDir: {}
+---
+# ══════════════════════════════════════════════════════════════
+# DASHBOARD
+# ══════════════════════════════════════════════════════════════
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dashboard
+  namespace: openclaw
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: dashboard
+  template:
+    metadata:
+      labels:
+        app: dashboard
+    spec:
+      serviceAccountName: openclaw-sa
+      containers:
+      - name: dashboard
+        image: REGISTRY/dashboard:latest
+        imagePullPolicy: Always
+        ports:
+        - containerPort: 3000
+        envFrom:
+        - configMapRef:
+            name: openclaw-config
+        resources:
+          requests:
+            cpu: "50m"
+            memory: "128Mi"
+          limits:
+            cpu: "300m"
+            memory: "256Mi"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 3000
+          initialDelaySeconds: 15
+          periodSeconds: 20
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 3000
+          initialDelaySeconds: 5
+          periodSeconds: 10
+---
+# Dashboard NodePort — เข้าผ่าน <IP>:30080 ไม่ต้องมี domain
+apiVersion: v1
+kind: Service
+metadata:
+  name: dashboard-svc
+  namespace: openclaw
+spec:
+  type: NodePort
+  selector:
+    app: dashboard
+  ports:
+  - port: 80
+    targetPort: 3000
+    nodePort: 30080
+---
+# ══════════════════════════════════════════════════════════════
+# HPA — auto-scale agents ที่ใช้งานหนัก
+# ══════════════════════════════════════════════════════════════
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: backend-hpa
+  namespace: openclaw
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: backend-agent
+  minReplicas: 1
+  maxReplicas: 3
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: aiml-hpa
+  namespace: openclaw
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: aiml-agent
+  minReplicas: 1
+  maxReplicas: 2
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70

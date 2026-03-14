@@ -1,0 +1,88 @@
+# ══════════════════════════════════════════════════════════════
+# OpenClaw Farm — Cloud Build CI/CD
+# Trigger: push to main branch
+# Steps: test → build all images → push → deploy to GKE
+# ══════════════════════════════════════════════════════════════
+substitutions:
+  _REGION: asia-southeast1
+  _CLUSTER: openclaw-cluster
+  _ZONE: asia-southeast1-a
+
+steps:
+  # ── Build all images in parallel ─────────────────────────
+  - name: gcr.io/cloud-builders/docker
+    id: build-python
+    args: [build, -f, docker/Dockerfile.python,
+           -t, "${_REGION}-docker.pkg.dev/$PROJECT_ID/openclaw/python-agent:$COMMIT_SHA",
+           -t, "${_REGION}-docker.pkg.dev/$PROJECT_ID/openclaw/python-agent:latest", .]
+    waitFor: ['-']
+
+  - name: gcr.io/cloud-builders/docker
+    id: build-orchestrator
+    args: [build, -f, docker/Dockerfile.orchestrator,
+           -t, "${_REGION}-docker.pkg.dev/$PROJECT_ID/openclaw/orchestrator:$COMMIT_SHA",
+           -t, "${_REGION}-docker.pkg.dev/$PROJECT_ID/openclaw/orchestrator:latest", .]
+    waitFor: ['-']
+
+  - name: gcr.io/cloud-builders/docker
+    id: build-go
+    args: [build, -f, docker/Dockerfile.go,
+           -t, "${_REGION}-docker.pkg.dev/$PROJECT_ID/openclaw/go-agent:$COMMIT_SHA",
+           -t, "${_REGION}-docker.pkg.dev/$PROJECT_ID/openclaw/go-agent:latest", .]
+    waitFor: ['-']
+
+  - name: gcr.io/cloud-builders/docker
+    id: build-dashboard
+    args: [build, -f, docker/Dockerfile.dashboard,
+           -t, "${_REGION}-docker.pkg.dev/$PROJECT_ID/openclaw/dashboard:$COMMIT_SHA",
+           -t, "${_REGION}-docker.pkg.dev/$PROJECT_ID/openclaw/dashboard:latest", .]
+    waitFor: ['-']
+
+  # ── Push all images ───────────────────────────────────────
+  - name: gcr.io/cloud-builders/docker
+    id: push-all
+    entrypoint: bash
+    args:
+    - -c
+    - |
+      REG="${_REGION}-docker.pkg.dev/$PROJECT_ID/openclaw"
+      docker push $REG/python-agent:$COMMIT_SHA && docker push $REG/python-agent:latest
+      docker push $REG/orchestrator:$COMMIT_SHA && docker push $REG/orchestrator:latest
+      docker push $REG/go-agent:$COMMIT_SHA     && docker push $REG/go-agent:latest
+      docker push $REG/dashboard:$COMMIT_SHA    && docker push $REG/dashboard:latest
+    waitFor: [build-python, build-orchestrator, build-go, build-dashboard]
+
+  # ── Deploy to GKE ─────────────────────────────────────────
+  - name: gcr.io/cloud-builders/kubectl
+    id: deploy
+    entrypoint: bash
+    args:
+    - -c
+    - |
+      REG="${_REGION}-docker.pkg.dev/$PROJECT_ID/openclaw"
+      gcloud container clusters get-credentials ${_CLUSTER} --zone ${_ZONE} --project $PROJECT_ID
+      # Rolling update all deployments
+      kubectl set image deployment/orchestrator    agent=$REG/orchestrator:$COMMIT_SHA    -n openclaw
+      kubectl set image deployment/backend-agent   agent=$REG/python-agent:$COMMIT_SHA   -n openclaw
+      kubectl set image deployment/frontend-agent  agent=$REG/python-agent:$COMMIT_SHA   -n openclaw
+      kubectl set image deployment/architect-agent agent=$REG/python-agent:$COMMIT_SHA   -n openclaw
+      kubectl set image deployment/aiml-agent      agent=$REG/python-agent:$COMMIT_SHA   -n openclaw
+      kubectl set image deployment/code-review-agent agent=$REG/python-agent:$COMMIT_SHA -n openclaw
+      kubectl set image deployment/docs-agent      agent=$REG/python-agent:$COMMIT_SHA   -n openclaw
+      kubectl set image deployment/performance-agent agent=$REG/python-agent:$COMMIT_SHA -n openclaw
+      kubectl set image deployment/ux-agent        agent=$REG/python-agent:$COMMIT_SHA   -n openclaw
+      kubectl set image deployment/security-agent  agent=$REG/go-agent:$COMMIT_SHA       -n openclaw
+      kubectl set image deployment/devops-agent    agent=$REG/go-agent:$COMMIT_SHA       -n openclaw
+      kubectl set image deployment/qa-agent        agent=$REG/orchestrator:$COMMIT_SHA   -n openclaw
+      kubectl set image deployment/database-agent  agent=$REG/orchestrator:$COMMIT_SHA   -n openclaw
+      kubectl set image deployment/dashboard       dashboard=$REG/dashboard:$COMMIT_SHA  -n openclaw
+      kubectl rollout status deployment/orchestrator -n openclaw --timeout=120s
+    env:
+    - CLOUDSDK_COMPUTE_ZONE=${_ZONE}
+    - CLOUDSDK_CONTAINER_CLUSTER=${_CLUSTER}
+    waitFor: [push-all]
+
+timeout: 1800s
+options:
+  logging: CLOUD_LOGGING_ONLY
+  machineType: E2_HIGHCPU_8

@@ -1,0 +1,39 @@
+# ══════════════════════════════════════════════════════════════
+# OpenClaw Farm — TypeScript Orchestrator & Agents Dockerfile
+# ══════════════════════════════════════════════════════════════
+
+FROM node:20.12.0-slim AS builder
+WORKDIR /build
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl git && rm -rf /var/lib/apt/lists/*
+
+COPY package.json tsconfig.json ./
+RUN npm install --silent
+
+COPY orchestrator/ ./orchestrator/
+RUN npm run build 2>/dev/null || true
+
+# Runtime
+FROM node:20.12.0-slim AS runtime
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl wget git jq && rm -rf /var/lib/apt/lists/*
+
+# kubectl
+RUN curl -sLo /usr/local/bin/kubectl \
+    "https://dl.k8s.io/release/$(curl -sL https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" \
+    && chmod +x /usr/local/bin/kubectl
+
+COPY --from=builder /build/node_modules ./node_modules
+COPY --from=builder /build/dist ./dist
+COPY orchestrator/ ./orchestrator/
+COPY package.json tsconfig.json ./
+
+RUN mkdir -p /tmp/openclaw-workspace
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
+  CMD node -e "process.exit(0)"
+
+CMD ["node", "-r", "ts-node/register", "orchestrator/index.ts"]

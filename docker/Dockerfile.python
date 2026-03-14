@@ -1,0 +1,55 @@
+# ══════════════════════════════════════════════════════════════
+# OpenClaw Farm — Python Agent Dockerfile
+# Covers: backend, frontend, architect, aiml, security, ux, perf, code-review, docs agents
+# ══════════════════════════════════════════════════════════════
+
+# Stage 1: deps builder
+FROM python:3.12.3-slim AS builder
+WORKDIR /build
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc g++ git curl && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
+RUN pip install --user --no-cache-dir -r requirements.txt
+
+# Stage 2: runtime
+FROM python:3.12.3-slim AS runtime
+WORKDIR /app
+
+# Install runtime system deps + security tools
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl wget git jq apt-transport-https ca-certificates gnupg \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install kubectl
+RUN curl -sLo /usr/local/bin/kubectl \
+    "https://dl.k8s.io/release/$(curl -sL https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" \
+    && chmod +x /usr/local/bin/kubectl
+
+# Install gcloud CLI (minimal)
+RUN curl -sLo /tmp/gcloud.tar.gz \
+    "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-linux-x86_64.tar.gz" \
+    && tar -xzf /tmp/gcloud.tar.gz -C /opt \
+    && /opt/google-cloud-sdk/install.sh --quiet --usage-reporting=false \
+    && rm /tmp/gcloud.tar.gz
+ENV PATH="/opt/google-cloud-sdk/bin:$PATH"
+
+# Copy Python packages from builder
+COPY --from=builder /root/.local /root/.local
+ENV PATH="/root/.local/bin:$PATH"
+
+# Copy application code
+COPY agents/      ./agents/
+COPY prompts/     ./prompts/
+COPY protocol/    ./protocol/
+
+# Create workspace dir for shell executor
+RUN mkdir -p /tmp/openclaw-workspace
+
+# Health check (via Redis ping)
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+  CMD python -c "import redis; r=redis.from_url('${REDIS_URL:-redis://redis-svc:6379}'); r.ping()" || exit 1
+
+# Agent is determined at runtime via AGENT_MODULE env var
+CMD ["sh", "-c", "python -m agents.${AGENT_MODULE:-base_agent}"]
